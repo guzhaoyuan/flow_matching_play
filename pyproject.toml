@@ -8,4 +8,5 @@ dependencies = [
     "torchvision>=0.15",
     "matplotlib>=3.7",
     "tqdm>=4.65",
+    "scipy>=1.15.3",
 ]

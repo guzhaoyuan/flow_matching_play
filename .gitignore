@@ -4,3 +4,4 @@
 .venv/
 data/
 *.png
+*.egg-info/

@@ -20,6 +20,8 @@ Supports MNIST (1-channel, 28×28) and SVHN (3-channel, 32×32). Set DATASET
 at the top of the hyperparameter block to switch between them.
 """
 
+import matplotlib
+matplotlib.use("Agg")
 import torch
 import torch.nn as nn
 import torch.optim as optim
@@ -246,10 +248,39 @@ def train():
             pbar.set_postfix(loss=f"{total_loss / num_batches:.6f}")
 
         avg_loss = total_loss / num_batches
-        if epoch < EPOCHS:
-            print(f"  Epoch {epoch:3d}/{EPOCHS} | Loss: {avg_loss:.6f}")
+        print(f"  Epoch {epoch:3d}/{EPOCHS} | Loss: {avg_loss:.6f}")
 
-    # Save the trained model
+        # Every 10 epochs: save checkpoint and generate sample images
+        if epoch % 10 == 0:
+            os.makedirs("checkpoints", exist_ok=True)
+            ckpt_path = f"checkpoints/flow_matching_{DATASET}_epoch{epoch}.pt"
+            torch.save({
+                "epoch": epoch,
+                "model_state_dict": model.state_dict(),
+                "optimizer_state_dict": optimizer.state_dict(),
+                "loss": avg_loss,
+            }, ckpt_path)
+            print(f"  Checkpoint saved to {ckpt_path}")
+
+            # Generate a sample grid (one row per digit)
+            model.eval()
+            fig, axes = plt.subplots(10, 8, figsize=(8, 10))
+            for digit in range(10):
+                imgs = generate(model, digit=digit, num_samples=8)
+                for j in range(8):
+                    arr, cmap = to_display(imgs[j])
+                    axes[digit, j].imshow(arr, cmap=cmap)
+                    axes[digit, j].axis("off")
+                axes[digit, 0].set_ylabel(str(digit), fontsize=10, rotation=0, labelpad=12)
+            plt.suptitle(f"Epoch {epoch} — {DATASET.upper()} (Flow Matching)", fontsize=14)
+            plt.tight_layout()
+            sample_path = f"checkpoints/samples_epoch{epoch}.png"
+            plt.savefig(sample_path, dpi=150)
+            plt.close()
+            print(f"  Samples saved to {sample_path}")
+            model.train()
+
+    # Save the final model
     ckpt_name = f"flow_matching_{DATASET}_conditional.pt"
     torch.save(model.state_dict(), ckpt_name)
     print(f"Model saved to {ckpt_name}")

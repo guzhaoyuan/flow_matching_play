@@ -1,8 +1,8 @@
 # Flow Matching Play
 
-A simple implementation of [Flow Matching](https://arxiv.org/abs/2210.02747) for MNIST digit generation using PyTorch.
+A simple implementation of [Flow Matching](https://arxiv.org/abs/2210.02747) for class-conditional image generation using PyTorch.
 
-The model learns a velocity field that transports samples from Gaussian noise to the data distribution along straight-line paths, then generates images by integrating the learned field with Euler steps.
+The model learns a velocity field that transports samples from Gaussian noise to the data distribution along straight-line paths, then generates images by integrating the learned field with Euler steps. Supports both MNIST and SVHN datasets.
 
 ## Installation
 
@@ -17,15 +17,13 @@ uv pip install -e .
 ## Usage
 
 ```bash
-python flow_matching_mnist.py
+python flow_matching.py
 ```
 
 This will:
-1. Save ground truth digit images from MNIST
-2. Generate images with a random (untrained) model
-3. Train a patch-based Transformer velocity network for 200 epochs
-4. Generate digit images with the trained model
+1. Save ground truth digit images from the dataset
+2. Train a class-conditional patch-based Transformer velocity network for 200 epochs
+3. Save checkpoints and generate sample images every 10 epochs (to `checkpoints/`)
+4. Generate a final digit grid with the trained model
 
-## TODO:
-
-Condition on input to generate images from different categories. 
+To switch between MNIST and SVHN, change the `DATASET` variable at the top of the script.
