@@ -1,6 +1,6 @@
 """
-Simple Flow Matching Model for MNIST Digit 0 Generation
-========================================================
+Class-Conditional Flow Matching Model for MNIST
+================================================
 
 Flow Matching is a generative modeling approach where we learn a velocity field
 that transports samples from a simple noise distribution to the data distribution.
@@ -10,16 +10,18 @@ Key idea:
         x_t = (1 - t) * x_noise + t * x_data
   - The velocity along this path is simply:
         u_t = x_data - x_noise
-  - Train a neural network v_theta(x_t, t) to predict this velocity.
+  - Train a neural network v_theta(x_t, t, label) to predict this velocity.
   - At generation time, start from pure noise and integrate the learned
     velocity field from t=0 to t=1 using small Euler steps.
+  - Class conditioning is injected via a learned digit embedding added to
+    every patch token alongside the time embedding.
 """
 
 import torch
 import torch.nn as nn
 import torch.optim as optim
 from torchvision import datasets, transforms
-from torch.utils.data import DataLoader, Subset
+from torch.utils.data import DataLoader
 import matplotlib.pyplot as plt
 import os
 
@@ -35,18 +37,15 @@ EULER_STEPS = 100  # number of steps for ODE integration during generation
 NUM_GENERATE = 64  # how many images to generate
 
 
-# ─── 1. Dataset: MNIST filtered to digit 7 only ───────────────────
-def get_seven_dataloader():
+# ─── 1. Dataset: full MNIST (all 10 digits) ────────────────────────
+def get_mnist_dataloader():
     transform = transforms.Compose([
         transforms.ToTensor(),  # scales pixels to [0, 1]
     ])
-    full_dataset = datasets.MNIST(
+    dataset = datasets.MNIST(
         root="./data", train=True, download=True, transform=transform
     )
-    # Keep only images of the digit 7
-    seven_indices = [i for i, (_, label) in enumerate(full_dataset) if label == 7]
-    seven_dataset = Subset(full_dataset, seven_indices)
-    return DataLoader(seven_dataset, batch_size=BATCH_SIZE, shuffle=True)
+    return DataLoader(dataset, batch_size=BATCH_SIZE, shuffle=True)
 
 
 # ─── 2a. Model: MLP that predicts the velocity field ─────────────
@@ -88,14 +87,17 @@ class VelocityNet(nn.Module):
 # ─── 2b. Model: Transformer that predicts the velocity field ──────
 class TransformerVelocityNet(nn.Module):
     """
-    Patch-based Transformer velocity network.
+    Class-conditional patch-based Transformer velocity network.
     Splits the 28x28 image into non-overlapping 4x4 patches (49 tokens),
     processes them with a Transformer encoder, and reconstructs the velocity
     at each patch location.
+
+    Conditioning: a digit label (0–9) is embedded and added to every token
+    alongside the time embedding, giving the model class information.
     """
 
     def __init__(self, img_size=28, patch_size=4, d_model=256, n_heads=8,
-                 n_layers=4):
+                 n_layers=4, num_classes=10):
         super().__init__()
         assert img_size % patch_size == 0, "img_size must be divisible by patch_size"
         self.patch_size = patch_size
@@ -115,6 +117,9 @@ class TransformerVelocityNet(nn.Module):
             nn.Linear(d_model, d_model),
         )
 
+        # Class embedding: one learned vector per digit (0–9)
+        self.class_embed = nn.Embedding(num_classes, d_model)
+
         # Transformer encoder (Pre-LN for stable training)
         encoder_layer = nn.TransformerEncoderLayer(
             d_model=d_model,
@@ -130,10 +135,11 @@ class TransformerVelocityNet(nn.Module):
         # Project each token back to its patch pixels
         self.out_proj = nn.Linear(d_model, self.patch_dim)
 
-    def forward(self, x_t, t):
+    def forward(self, x_t, t, label):
         """
-        x_t: (batch, 784)  -- flattened noisy/interpolated image
-        t:   (batch, 1)    -- time step in [0, 1]
+        x_t:   (batch, 784)  -- flattened noisy/interpolated image
+        t:     (batch, 1)    -- time step in [0, 1]
+        label: (batch,)      -- digit class 0–9
         """
         B = x_t.size(0)
 
@@ -150,6 +156,10 @@ class TransformerVelocityNet(nn.Module):
         t_emb = self.time_embed(t)       # (B, d_model)
         x = x + t_emb.unsqueeze(1)       # (B, num_patches, d_model)
 
+        # Broadcast class embedding across all patches
+        c_emb = self.class_embed(label)  # (B, d_model)
+        x = x + c_emb.unsqueeze(1)       # (B, num_patches, d_model)
+
         # Transformer encoder
         x = self.transformer(x)          # (B, num_patches, d_model)
         x = self.norm(x)
@@ -161,20 +171,21 @@ class TransformerVelocityNet(nn.Module):
 
 # ─── 3. Training ──────────────────────────────────────────────────
 def train():
-    dataloader = get_seven_dataloader()
+    dataloader = get_mnist_dataloader()
     model = TransformerVelocityNet().to(DEVICE)
     optimizer = optim.Adam(model.parameters(), lr=LR)
 
-    print(f"Training on {DEVICE} for {EPOCHS} epochs...")
+    print(f"Training on {DEVICE} for {EPOCHS} epochs (all 10 digits)...")
     model.train()
 
     for epoch in range(1, EPOCHS + 1):
         total_loss = 0.0
         num_batches = 0
 
-        for images, _ in dataloader:
+        for images, labels in dataloader:
             # x1 = real data, flattened to (batch, 784)
             x1 = images.view(images.size(0), -1).to(DEVICE)
+            labels = labels.to(DEVICE)
             batch_size = x1.size(0)
 
             # x0 = random noise from standard normal
@@ -191,8 +202,8 @@ def train():
             # u_t = x1 - x0  (constant along the straight line)
             target_velocity = x1 - x0
 
-            # ── Predict velocity with our network ──
-            predicted_velocity = model(x_t, t)
+            # ── Predict velocity with our network (class-conditioned) ──
+            predicted_velocity = model(x_t, t, labels)
 
             # ── Loss: mean squared error between predicted and true velocity ──
             loss = nn.functional.mse_loss(predicted_velocity, target_velocity)
@@ -208,19 +219,20 @@ def train():
         print(f"  Epoch {epoch:3d}/{EPOCHS} | Loss: {avg_loss:.6f}")
 
     # Save the trained model
-    torch.save(model.state_dict(), "flow_matching_seven_transformer.pt")
-    print("Model saved to flow_matching_seven_transformer.pt")
+    torch.save(model.state_dict(), "flow_matching_conditional.pt")
+    print("Model saved to flow_matching_conditional.pt")
     return model
 
 
 # ─── 4. Generation (ODE integration via Euler method) ─────────────
 @torch.no_grad()
-def generate(model, num_samples=NUM_GENERATE, steps=EULER_STEPS):
+def generate(model, digit, num_samples=NUM_GENERATE, steps=EULER_STEPS):
     """
-    Generate images by integrating the learned velocity field
-    from t=0 (noise) to t=1 (data) using the Euler method.
+    Generate images of a specific digit by integrating the learned velocity
+    field from t=0 (noise) to t=1 (data) using the Euler method.
 
-    Euler update:  x_{t+dt} = x_t + dt * v_theta(x_t, t)
+    digit: int in [0, 9] — the digit class to generate
+    Euler update:  x_{t+dt} = x_t + dt * v_theta(x_t, t, label)
     """
     model.eval()
     dt = 1.0 / steps  # step size
@@ -228,9 +240,12 @@ def generate(model, num_samples=NUM_GENERATE, steps=EULER_STEPS):
     # Start from pure Gaussian noise
     x = torch.randn(num_samples, IMG_SIZE, device=DEVICE)
 
+    # Fixed class label broadcast across all samples
+    label = torch.full((num_samples,), digit, dtype=torch.long, device=DEVICE)
+
     for step in range(steps):
         t = torch.full((num_samples, 1), step * dt, device=DEVICE)
-        velocity = model(x, t)
+        velocity = model(x, t, label)
         x = x + dt * velocity  # Euler step
 
     # Clamp to valid pixel range [0, 1]
@@ -259,23 +274,43 @@ def save_grid(images, filename="generated_sevens.png", title="Generated Sevens (
 
 # ─── 5. Main ──────────────────────────────────────────────────────
 if __name__ == "__main__":
-    # Save ground truth images from the dataset
+    # Save a grid of ground truth images (one row per digit)
     print("Saving ground truth images from dataset...")
-    _gt_loader = get_seven_dataloader()
-    _gt_images, _ = next(iter(_gt_loader))
-    _gt_images = _gt_images[:NUM_GENERATE]  # take first NUM_GENERATE images
-    save_grid(_gt_images, filename="ground_truth_sevens.png", title="Ground Truth Sevens (MNIST)")
+    _gt_loader = get_mnist_dataloader()
+    _gt_images, _gt_labels = next(iter(_gt_loader))
+    # Collect 8 examples of each digit for a 10×8 ground-truth grid
+    _rows = []
+    for d in range(10):
+        _mask = (_gt_labels == d).nonzero(as_tuple=True)[0][:8]
+        _rows.append(_gt_images[_mask])
+    _gt_grid = torch.cat(_rows, dim=0)  # (80, 1, 28, 28)
 
-    # Generate with randomly initialized model (before training)
-    print("Generating images with randomly initialized model...")
-    untrained_model = TransformerVelocityNet().to(DEVICE)
-    images_before = generate(untrained_model)
-    save_grid(images_before, filename="generated_before_training.png", title="Before Training (Random Model)")
+    fig, axes = plt.subplots(10, 8, figsize=(8, 10))
+    for i in range(10):
+        for j in range(8):
+            axes[i, j].imshow(_gt_grid[i * 8 + j, 0], cmap="gray")
+            axes[i, j].axis("off")
+        axes[i, 0].set_ylabel(str(i), fontsize=10, rotation=0, labelpad=12)
+    plt.suptitle("Ground Truth MNIST (digits 0–9)", fontsize=14)
+    plt.tight_layout()
+    plt.savefig("ground_truth_all_digits.png", dpi=150)
+    plt.close()
+    print("Saved ground_truth_all_digits.png")
 
-    # Train
+    # Train on all digits
     model = train()
 
-    # Generate with trained model
-    print(f"\nGenerating {NUM_GENERATE} images with {EULER_STEPS} Euler steps...")
-    images = generate(model)
-    save_grid(images, title="Generated Sevens (Flow Matching)")
+    # Generate one grid per digit with the trained model
+    print(f"\nGenerating images for each digit ({EULER_STEPS} Euler steps)...")
+    fig, axes = plt.subplots(10, 8, figsize=(8, 10))
+    for digit in range(10):
+        images = generate(model, digit=digit, num_samples=8)
+        for j in range(8):
+            axes[digit, j].imshow(images[j, 0], cmap="gray")
+            axes[digit, j].axis("off")
+        axes[digit, 0].set_ylabel(str(digit), fontsize=10, rotation=0, labelpad=12)
+    plt.suptitle("Generated MNIST digits 0–9 (Flow Matching)", fontsize=14)
+    plt.tight_layout()
+    plt.savefig("generated_all_digits.png", dpi=150)
+    plt.close()
+    print("Saved generated_all_digits.png")
