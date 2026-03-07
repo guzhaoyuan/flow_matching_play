@@ -22,6 +22,7 @@ import torch.nn as nn
 import torch.optim as optim
 from torchvision import datasets, transforms
 from torch.utils.data import DataLoader
+from tqdm import tqdm
 import matplotlib.pyplot as plt
 import os
 
@@ -181,8 +182,9 @@ def train():
     for epoch in range(1, EPOCHS + 1):
         total_loss = 0.0
         num_batches = 0
+        pbar = tqdm(dataloader, desc=f"Epoch {epoch}/{EPOCHS}", unit="batch", leave=(epoch == EPOCHS))
 
-        for images, labels in dataloader:
+        for images, labels in pbar:
             # x1 = real data, flattened to (batch, 784)
             x1 = images.view(images.size(0), -1).to(DEVICE)
             labels = labels.to(DEVICE)
@@ -214,9 +216,11 @@ def train():
 
             total_loss += loss.item()
             num_batches += 1
+            pbar.set_postfix(loss=f"{total_loss / num_batches:.6f}")
 
         avg_loss = total_loss / num_batches
-        print(f"  Epoch {epoch:3d}/{EPOCHS} | Loss: {avg_loss:.6f}")
+        if epoch < EPOCHS:
+            print(f"  Epoch {epoch:3d}/{EPOCHS} | Loss: {avg_loss:.6f}")
 
     # Save the trained model
     torch.save(model.state_dict(), "flow_matching_conditional.pt")
